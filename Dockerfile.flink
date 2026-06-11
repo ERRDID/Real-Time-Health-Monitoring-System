@@ -1,0 +1,38 @@
+FROM apache/flink:1.18.1-scala_2.12-java11
+
+USER root
+
+RUN apt-get update && apt-get install -y \
+    python3 \
+    python3-pip \
+    python3-dev \
+    curl \
+    unzip \
+    && ln -s /usr/bin/python3 /usr/bin/python \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN mkdir -p /opt/flink/lib && \
+    curl -fSL -o /opt/flink/lib/flink-connector-kafka-3.1.0-1.18.jar \
+    https://repo1.maven.org/maven2/org/apache/flink/flink-connector-kafka/3.1.0-1.18/flink-connector-kafka-3.1.0-1.18.jar && \
+    curl -fSL -o /opt/flink/lib/kafka-clients-3.4.0.jar \
+    https://repo1.maven.org/maven2/org/apache/kafka/kafka-clients/3.4.0/kafka-clients-3.4.0.jar
+
+# Extract pyflink.zip for the UDF runner shell script
+RUN cd /opt/flink/opt/python && \
+    unzip pyflink.zip -d pyflink_extracted && \
+    chmod +x pyflink_extracted/pyflink/bin/pyflink-udf-runner.sh
+
+COPY flink-requirements.txt /opt/flink/requirements.txt
+
+# Install apache-flink via pip; this brings grpcio, apache-beam, and Beam runner deps.
+RUN python3 -m pip install --no-cache-dir -r /opt/flink/requirements.txt
+
+ENV PYFLINK_PYTHON=/usr/bin/python3
+# Put pip-installed site-packages first so grpcio and Beam are available.
+ENV PYTHONPATH=/usr/local/lib/python3.10/dist-packages:/opt/flink/opt/python/pyflink_extracted:/opt/flink
+
+WORKDIR /opt/flink
+RUN mkdir -p /opt/flink/jobs /tmp/flink-checkpoints /tmp/flink-savepoints && \
+    chown -R flink:flink /opt/flink/jobs /tmp/flink-checkpoints /tmp/flink-savepoints
+
+USER flink

@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package hospital.iot;
+
+message SensorEvent {
+  string timestamp = 1;
+  uint32 room_id = 2;
+  uint32 bed_id = 3;
+  string patient_id = 4;
+  SensorType sensor_type = 5;
+  float sensor_value = 6;
+}
+
+enum SensorType {
+  SENSOR_TYPE_UNSPECIFIED = 0;
+  TEMPERATURE = 1;
+  HEART_RATE = 2;
+  OXYGEN_SATURATION = 3;
+  RESPIRATORY_RATE = 4;
+  BLOOD_PRESSURE_SYSTOLIC = 5;
+  BLOOD_PRESSURE_DIASTOLIC = 6;
+}

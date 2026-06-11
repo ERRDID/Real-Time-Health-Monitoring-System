@@ -1,0 +1,43 @@
+{
+  "type": "record",
+  "name": "SensorEvent",
+  "namespace": "hospital.iot",
+  "fields": [
+    {
+      "name": "timestamp",
+      "type": "string",
+      "doc": "ISO8601 UTC event time"
+    },
+    {
+      "name": "room_id",
+      "type": "int"
+    },
+    {
+      "name": "bed_id",
+      "type": "int"
+    },
+    {
+      "name": "patient_id",
+      "type": "string"
+    },
+    {
+      "name": "sensor_type",
+      "type": {
+        "type": "enum",
+        "name": "SensorType",
+          "symbols": [
+            "temperature",
+            "heart_rate",
+            "oxygen_saturation",
+            "respiratory_rate",
+            "blood_pressure_systolic",
+            "blood_pressure_diastolic"
+          ]
+      }
+    },
+    {
+      "name": "sensor_value",
+      "type": "float"
+    }
+  ]
+}

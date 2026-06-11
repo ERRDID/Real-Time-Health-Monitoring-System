@@ -1,0 +1,4 @@
+fastapi==0.111.0
+uvicorn[standard]==0.29.0
+clickhouse-connect==0.7.19
+email-validator==2.1.1

@@ -1,0 +1,4 @@
+apache-flink==1.18.1
+clickhouse-driver==0.2.7
+kafka-python==2.0.2
+protobuf>=3.20.3,<4

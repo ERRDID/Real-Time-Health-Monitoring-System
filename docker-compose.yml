@@ -1,0 +1,427 @@
+networks:
+  iot-net:
+    driver: bridge
+
+volumes:
+  clickhouse-data:
+  grafana-data:
+  kafka-data:
+  flink-checkpoints:
+  flink-savepoints:
+  prometheus-data:
+  minio-data:
+
+services:
+  hivemq:
+    image: hivemq/hivemq4:latest
+    container_name: hivemq
+    restart: unless-stopped
+    networks:
+      - iot-net
+    ports:
+      - "1883:1883"
+      - "8883:8883"
+      - "8082:8080"
+    environment:
+      HIVEMQ_LOG_LEVEL: INFO
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: kafka
+    restart: unless-stopped
+    networks:
+      - iot-net
+    ports:
+      - "9092:9092"
+    environment:
+      CLUSTER_ID: 7Wn5NL7TSk2Dm2EiEAJ9dA==
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT_INTERNAL://0.0.0.0:29092,PLAINTEXT_EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:29093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT_INTERNAL://kafka:29092,PLAINTEXT_EXTERNAL://localhost:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT_INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT_INTERNAL:PLAINTEXT,PLAINTEXT_EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_RETENTION_HOURS: 168
+      KAFKA_LOG_SEGMENT_BYTES: 1073741824
+      KAFKA_NUM_PARTITIONS: 24
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:29092"]
+      interval: 30s
+      timeout: 15s
+      retries: 10
+      start_period: 60s
+
+  kafka-init:
+    image: confluentinc/cp-kafka:7.6.0
+    container_name: kafka-init
+    networks:
+      - iot-net
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/scripts/kafka-init.sh"]
+    volumes:
+      - ./scripts/kafka-init.sh:/scripts/kafka-init.sh:ro
+    restart: "no"
+
+  minio:
+    image: minio/minio:RELEASE.2024-05-10T01-41-38Z
+    container_name: minio
+    restart: unless-stopped
+    networks:
+      - iot-net
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9002:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  mqtt-kafka-bridge:
+    build: .
+    container_name: mqtt-kafka-bridge
+    restart: unless-stopped
+    networks:
+      - iot-net
+    depends_on:
+      hivemq:
+        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      MQTT_HOST: hivemq
+      MQTT_PORT: "1883"
+      MQTT_TLS_ENABLED: "false"
+      MQTT_QOS: "1"
+      KAFKA_SERVER: kafka:29092
+      KAFKA_ACKS: all
+      METRICS_PORT: "9100"
+    ports:
+      - "9100:9100"
+    command: python /app/mqtt_kafka_bridge.py
+
+  archive-writer:
+    build: .
+    container_name: archive-writer
+    restart: unless-stopped
+    networks:
+      - iot-net
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      minio:
+        condition: service_healthy
+    environment:
+      KAFKA_SERVER: kafka:29092
+      ARCHIVE_GROUP_ID: hospital-archive-writer
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+      MINIO_BUCKET: patient-health-archive
+      ARCHIVE_BATCH_SIZE: "1000"
+      ARCHIVE_FLUSH_INTERVAL_SECONDS: "10"
+      METRICS_PORT: "9200"
+    ports:
+      - "9200:9200"
+    command: python /app/archive_writer.py
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.7.0
+    container_name: kafka-exporter
+    restart: unless-stopped
+    networks:
+      - iot-net
+    depends_on:
+      kafka:
+        condition: service_healthy
+    command:
+      - --kafka.server=kafka:29092
+      - --web.listen-address=:9308
+    ports:
+      - "9308:9308"
+
+  flink-jobmanager:
+    build:
+      context: .
+      dockerfile: Dockerfile.flink
+    container_name: flink-jobmanager
+    restart: unless-stopped
+    networks:
+      - iot-net
+    ports:
+      - "8081:8081"
+      - "6123:6123"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    command: jobmanager
+    environment:
+      JOB_MANAGER_RPC_ADDRESS: flink-jobmanager
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        jobmanager.memory.process.size: 2048m
+        rest.bind-port: 8081
+        rest.port: 8081
+        state.checkpoints.dir: file:///tmp/flink-checkpoints
+        state.savepoints.dir: file:///tmp/flink-savepoints
+        execution.checkpointing.interval: 10s
+        execution.checkpointing.mode: EXACTLY_ONCE
+        metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+        metrics.reporter.prom.port: 9249
+    volumes:
+      - ./flink_job.py:/opt/flink/jobs/flink_job.py:ro
+      - ./flink-requirements.txt:/opt/flink/requirements.txt:ro
+      - flink-checkpoints:/tmp/flink-checkpoints
+      - flink-savepoints:/tmp/flink-savepoints
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:8081/overview"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 45s
+
+  flink-taskmanager:
+    build:
+      context: .
+      dockerfile: Dockerfile.flink
+    container_name: flink-taskmanager
+    restart: unless-stopped
+    networks:
+      - iot-net
+    depends_on:
+      flink-jobmanager:
+        condition: service_healthy
+    command: taskmanager
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: flink-jobmanager
+        taskmanager.memory.process.size: 4096m
+        taskmanager.numberOfTaskSlots: 8
+        state.checkpoints.dir: file:///tmp/flink-checkpoints
+        state.savepoints.dir: file:///tmp/flink-savepoints
+        metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+        metrics.reporter.prom.port: 9249
+    volumes:
+      - ./flink_job.py:/opt/flink/jobs/flink_job.py:ro
+      - ./flink-requirements.txt:/opt/flink/requirements.txt:ro
+      - flink-checkpoints:/tmp/flink-checkpoints
+      - flink-savepoints:/tmp/flink-savepoints
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://flink-jobmanager:8081/overview"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  flink-job-submit:
+    build:
+      context: .
+      dockerfile: Dockerfile.flink
+    container_name: flink-job-submit
+    networks:
+      - iot-net
+    depends_on:
+      flink-jobmanager:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/opt/flink/jobs/submit-flink-job.sh"]
+    volumes:
+      - ./flink_job.py:/opt/flink/jobs/flink_job.py:ro
+      - ./flink-requirements.txt:/opt/flink/requirements.txt:ro
+      - ./submit-flink-job.sh:/opt/flink/jobs/submit-flink-job.sh:ro
+    restart: "no"
+
+  patient-producer:
+    build: .
+    container_name: patient-producer
+    restart: unless-stopped
+    networks:
+      - iot-net
+    depends_on:
+      hivemq:
+        condition: service_started
+      mqtt-kafka-bridge:
+        condition: service_started
+    environment:
+      MQTT_HOST: hivemq
+      MQTT_PORT: "1883"
+      MQTT_TLS_ENABLED: "false"
+      MQTT_QOS: "1"
+      ROOM_COUNT: "500"
+      BEDS_PER_ROOM: "1"
+      PUSH_INTERVAL_SECONDS: "30"
+      ANOMALY_RATE: "0.00002"
+      METRICS_PORT: "9400"
+    ports:
+      - "9400:9400"
+    command: python /app/patient_producer.py
+
+  alert-api:
+    build: .
+    container_name: alert-api
+    restart: unless-stopped
+    networks:
+      - iot-net
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    ports:
+      - "8002:8000"
+    environment:
+      KAFKA_SERVER: kafka:29092
+      ALERT_TOPIC: critical_alerts
+      ALERT_BUFFER_SIZE: "200"
+    command: uvicorn alert_api:app --host 0.0.0.0 --port 8000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  patient-data-api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: patient-data-api
+    restart: unless-stopped
+    networks:
+      - iot-net
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: "8123"
+      CLICKHOUSE_DATABASE: iot_platform
+      CLICKHOUSE_USER: admin
+      CLICKHOUSE_PASSWORD: admin123
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.3
+    container_name: clickhouse
+    restart: unless-stopped
+    networks:
+      - iot-net
+    ports:
+      - "8123:8123"
+      - "9001:9000"
+      - "9363:9363"
+    environment:
+      CLICKHOUSE_DB: iot_platform
+      CLICKHOUSE_USER: admin
+      CLICKHOUSE_PASSWORD: admin123
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./clickhouse/prometheus.xml:/etc/clickhouse-server/config.d/prometheus.xml:ro
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  grafana:
+    image: grafana/grafana:10.4.0
+    container_name: grafana
+    restart: unless-stopped
+    networks:
+      - iot-net
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      alert-api:
+        condition: service_healthy
+      prometheus:
+        condition: service_started
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin123
+      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource,yesoreyeram-infinity-datasource
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_PANELS_DISABLE_SANITIZE_HTML: "true"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 45s
+
+  blackbox-exporter:
+    image: prom/blackbox-exporter:v0.25.0
+    container_name: blackbox-exporter
+    restart: unless-stopped
+    networks:
+      - iot-net
+    command:
+      - --config.file=/etc/blackbox_exporter/config.yml
+    volumes:
+      - ./prometheus/blackbox.yml:/etc/blackbox_exporter/config.yml:ro
+    ports:
+      - "9115:9115"
+
+  prometheus:
+    image: prom/prometheus:v2.52.0
+    container_name: prometheus
+    restart: unless-stopped
+    networks:
+      - iot-net
+    depends_on:
+      kafka-exporter:
+        condition: service_started
+      blackbox-exporter:
+        condition: service_started
+      mqtt-kafka-bridge:
+        condition: service_started
+      archive-writer:
+        condition: service_started
+      alert-api:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"

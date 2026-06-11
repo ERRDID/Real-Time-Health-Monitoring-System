@@ -1,0 +1,38 @@
+apiVersion: 1
+
+datasources:
+  - name: ClickHouse
+    uid: ClickHouse
+    type: grafana-clickhouse-datasource
+    access: proxy
+    url: http://clickhouse:8123
+    isDefault: true
+    editable: true
+    jsonData:
+      defaultDatabase: iot_platform
+      host: clickhouse
+      port: 8123
+      protocol: http
+      username: admin
+      tlsSkipVerify: true
+    secureJsonData:
+      password: admin123
+
+  - name: Flink Alerts
+    uid: FlinkAlerts
+    type: yesoreyeram-infinity-datasource
+    access: proxy
+    url: http://alert-api:8000
+    editable: true
+    jsonData:
+      allowedHosts:
+        - http://alert-api:8000
+
+  - name: Prometheus
+    uid: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    editable: true
+    jsonData:
+      timeInterval: 15s

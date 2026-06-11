@@ -1,0 +1,162 @@
+groups:
+  - name: hospital-iot-pipeline-health
+    rules:
+      - alert: HiveMQMqttUnavailable
+        expr: probe_success{job="hivemq-mqtt-probe"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          component: hivemq
+        annotations:
+          summary: "HiveMQ MQTT listener is unavailable"
+          description: "Patient bedside devices cannot publish MQTT telemetry to HiveMQ."
+
+      - alert: MQTTBridgeDown
+        expr: up{job="mqtt-kafka-bridge"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          component: bridge
+        annotations:
+          summary: "MQTT-to-Kafka bridge is down"
+          description: "Patient telemetry cannot move from HiveMQ into Kafka."
+
+      - alert: MQTTBridgeDisconnectedFromBroker
+        expr: bridge_connected_to_mqtt == 0
+        for: 1m
+        labels:
+          severity: critical
+          component: bridge
+        annotations:
+          summary: "MQTT-to-Kafka bridge is disconnected from HiveMQ"
+          description: "The bridge is running but not connected to the MQTT broker."
+
+      - alert: MQTTBridgeKafkaPublishFailures
+        expr: increase(bridge_messages_failed_total{reason="kafka_publish_failed"}[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          component: bridge
+        annotations:
+          summary: "Bridge is failing to publish patient telemetry to Kafka"
+          description: "Kafka publish failures are increasing in the MQTT-to-Kafka bridge."
+
+      - alert: NoPatientTelemetryAtBridge
+        expr: time() - bridge_last_message_timestamp_seconds > 60
+        for: 30s
+        labels:
+          severity: critical
+          component: bridge
+        annotations:
+          summary: "No patient telemetry received by the bridge"
+          description: "The MQTT-to-Kafka bridge has not seen patient sensor data for over 60 seconds."
+
+      - alert: KafkaExporterDown
+        expr: up{job="kafka"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          component: kafka
+        annotations:
+          summary: "Kafka exporter is down"
+          description: "Prometheus cannot collect Kafka health or consumer lag metrics."
+
+      - alert: KafkaConsumerLagHigh
+        expr: kafka_consumergroup_lag{consumergroup="hospital-flink-monitoring"} > 10000
+        for: 5m
+        labels:
+          severity: warning
+          component: kafka
+        annotations:
+          summary: "Flink Kafka consumer lag is high"
+          description: "Flink is falling behind patient telemetry streams."
+
+      - alert: CriticalAlertConsumerLagHigh
+        expr: kafka_consumergroup_lag{topic="critical_alerts"} > 100
+        for: 1m
+        labels:
+          severity: critical
+          component: kafka
+        annotations:
+          summary: "Critical alert delivery lag is high"
+          description: "The Alert API is behind on consuming critical patient alerts."
+
+      - alert: FlinkMetricsUnavailable
+        expr: up{job="flink"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          component: flink
+        annotations:
+          summary: "Flink Prometheus metrics are unavailable"
+          description: "Prometheus cannot scrape Flink JobManager or TaskManager metrics."
+
+      - alert: FlinkBackpressureHigh
+        expr: flink_taskmanager_job_task_backPressuredTimeMsPerSecond > 500
+        for: 5m
+        labels:
+          severity: warning
+          component: flink
+        annotations:
+          summary: "Flink backpressure is high"
+          description: "Real-time patient stream processing is overloaded and may delay alerts."
+
+      - alert: FlinkCheckpointFailures
+        expr: increase(flink_jobmanager_job_numberOfFailedCheckpoints[10m]) > 3
+        for: 2m
+        labels:
+          severity: warning
+          component: flink
+        annotations:
+          summary: "Flink checkpoint failures detected"
+          description: "Flink recovery reliability is degraded for patient telemetry processing."
+
+      - alert: ClickHouseDown
+        expr: up{job="clickhouse"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          component: clickhouse
+        annotations:
+          summary: "ClickHouse metrics endpoint is down"
+          description: "Patient telemetry history storage may be unavailable."
+
+      - alert: ClickHouseRejectedInserts
+        expr: increase(ClickHouseProfileEvents_RejectedInserts[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          component: clickhouse
+        annotations:
+          summary: "ClickHouse rejected inserts"
+          description: "Processed patient sensor data may not be persisted."
+
+      - alert: AlertAPIDown
+        expr: up{job="alert-api"} == 0
+        for: 30s
+        labels:
+          severity: critical
+          component: alert-api
+        annotations:
+          summary: "Alert API is down"
+          description: "Nurse station and Grafana cannot receive live patient alerts."
+
+      - alert: HighAlertDeliveryLatency
+        expr: histogram_quantile(0.95, rate(alert_api_alert_delivery_latency_seconds_bucket[5m])) > 5
+        for: 2m
+        labels:
+          severity: critical
+          component: alert-api
+        annotations:
+          summary: "Critical alert delivery latency is high"
+          description: "95th percentile alert latency is above 5 seconds."
+
+      - alert: AlertAPIKafkaDisconnected
+        expr: alert_api_kafka_connected == 0
+        for: 1m
+        labels:
+          severity: critical
+          component: alert-api
+        annotations:
+          summary: "Alert API is disconnected from Kafka"
+          description: "Live patient alerts may not reach the nurse station."
